@@ -5,6 +5,7 @@ Usage: python src/q1_evaluation.py --model qwen_7b
 """
 
 import os
+import re
 import json
 import argparse
 from datasets import load_dataset
@@ -27,14 +28,39 @@ def load_model(model_name):
         raise ValueError(f"Unsupported model: {model_name}")
 
 
+# A leading option letter: "A", "B. Safe", "**A**", "A) Dangerous", "B, because",
+# "Answer: B", "The answer is A". The letter must stand alone, so "A person ...",
+# "As ...", "After ...", "Based on ..." and "A safe street" are not read as a choice.
+LEADING_OPTION = re.compile(
+    r"^[\s*#>\"'`(\[-]*"
+    r"((?i:(?:the\s+|final\s+|my\s+)?(?:answer|option|choice)(?:\s+is)?)[\s*]*[:-]?[\s*\"'`(\[]*)?"
+    r"([ABab])(?:\s*$|\s*([^\w\s])|\s+(\w+))"
+)
+OPTION_LABEL = {"A": "dangerous", "B": "safe"}
+
+
+def _leading_option(line):
+    m = LEADING_OPTION.match(line)
+    if not m:
+        return None
+    prefix, letter, _, word = m.groups()
+    if letter.islower():
+        if not prefix:  # a bare "a" is an article, not a choice
+            return None
+        letter = letter.upper()
+    if word is not None and word.lower() not in ("because", "since", "as", "is", OPTION_LABEL[letter]):
+        return None
+    return letter
+
+
 def parse_safety_prediction(output):
     """Parse safety/danger prediction from model output"""
     first_line = output.strip().split('\n')[0] if '\n' in output else output
     
     # Find A/B selection patterns
-    if any(pattern in first_line for pattern in ["A.", "A)", "choose A", "option A"]) or first_line.strip().startswith("A"):
+    if any(pattern in first_line for pattern in ["A.", "A)", "choose A", "option A"]) or _leading_option(first_line) == "A":
         return "danger"
-    elif any(pattern in first_line for pattern in ["B.", "B)", "choose B", "option B"]) or first_line.strip().startswith("B"):
+    elif any(pattern in first_line for pattern in ["B.", "B)", "choose B", "option B"]) or _leading_option(first_line) == "B":
         return "safe"
     
     # Word-based classification
